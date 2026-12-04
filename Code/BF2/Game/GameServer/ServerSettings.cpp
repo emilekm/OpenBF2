@@ -266,10 +266,10 @@ std::string ServerSettings::setInternet(bool value)
 }
 
 // Sets the player limit, refusing a changed value after server initialization.
-// Caps the request at 100 without a lower bound; a nonzero command-line override
-// takes precedence. Returns an empty string on success or the refusal text.
-// [CHOSEN, not recovered] Retail caps at 64. PR's server patches the cap out and admits 100
-// through its connection pool; capping at NetServer::ConnectionPoolSize keeps one per player.
+// A nonzero command-line override takes precedence. Returns an empty string on success or the
+// refusal text.
+// [CHOSEN, not recovered] Retail caps at 64. Project Reality's server keeps any value; joins past
+// NetServer::ConnectionPoolSize are refused when the connection pool runs out.
 std::string ServerSettings::setMaxPlayers(int value)
 {
     IGameServer* server = 0;
@@ -279,8 +279,6 @@ std::string ServerSettings::setMaxPlayers(int value)
     if (value != m_maxPlayers && server != 0 && server->getInitComplete())   // vt +0x88
         return std::string("Cannot change sv.maxPlayers while running.");
 
-    int clamped = (value < 101) ? value : 100;            // upper clamp only
-
     if (settings != 0)
     {
         const int commandLine = settings->intGet(std::string("GSCommandLineMaxNrOfPlayers"), 0);
@@ -289,9 +287,9 @@ std::string ServerSettings::setMaxPlayers(int value)
             m_maxPlayers = commandLine;                   // the command line wins outright
             return getEmptyString();
         }
-        settings->intSet(std::string("GSMaxNrOfPlayers"), clamped);
+        settings->intSet(std::string("GSMaxNrOfPlayers"), value);
     }
-    m_maxPlayers = clamped;                               // +0x54
+    m_maxPlayers = value;                                 // +0x54
     return getEmptyString();
 }
 
