@@ -502,11 +502,22 @@ bool AmmoComp::canReload() const
            (m_magazines.size() > 1 || m_template->getNrOfMags() == -1);
 }
 
+namespace {
+// [CHOSEN, not recovered] Project Reality's server routes the refill paths' needsRefill check
+// through a cave that refuses ammoType 85, so such a weapon is never rearmed.
+const int kNoRearmAmmoType = 85;
+
+bool canBeRearmed(const AmmoCompTemplate* objectTemplate)
+{
+    return objectTemplate->getAmmoType() != kNoRearmAmmoType;
+}
+} // namespace
+
 // Adds loose rounds or whole magazines and returns the amount that did not fit.
 // Preserve the partial loose-round behavior: it changes slot 0 even when testOnly is true.
 unsigned int AmmoComp::refillAbsolute(unsigned int amount, bool testOnly)
 {
-    if (needsRefill())
+    if (canBeRearmed(m_template) && needsRefill())
         return refillInternal(amount, testOnly);
     return amount;
 }
@@ -627,7 +638,7 @@ float AmmoComp::refillPercentUnscaled(float percent, bool testOnly)
 {
     float carry = m_refillCarry;
 
-    if (!needsRefill())
+    if (!canBeRearmed(m_template) || !needsRefill())
         return percent;
 
     // [CHOSEN, not recovered] Project Reality keeps a carry of half a round or more; retail drops
