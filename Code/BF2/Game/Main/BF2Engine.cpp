@@ -1899,36 +1899,23 @@ bool BF2Engine::mainLoop()
 
     updateStatusMonitor(false);
 
-    // Limit dedicated frames to 30 Hz using time since frame entry. Each sleep-loop
-    // iteration subtracts overhead again; a backward clock ends the wait.
-    if (isDedicated())                                              // BF2.exe 0x40CA80: the frame limiter is server-only
+    // [CHOSEN, not recovered] Dedicated frames sleep until the next tick is due, so every frame
+    // runs exactly one tick. Retail (BF2.exe 0x40CA80) slept a fixed 1/30 s less
+    // server-sleep-overhead-time from frame entry, which drifted against the tick clock.
+    // The tick calculator runs on the exact clock, sampled near frameStartWallClock.
+    if (isDedicated())
     {
-    double remaining = (1.0 / 30.0)                                 // dbl_8892F10
-                     - (g_system->getWallClockTime() - frameStartWallClock)
-                     - *s_sleepOverheadTime;                        //  fsub m32
-    if (remaining > 0.0)
-    {
-        double sleepStart = g_system->getWallClockTime();           //  (var_1B0, fixed)
-        if (remaining > 0.0)                                        // the literal re-test
+        const double nextTick = tickCalculator->time + tickCalculator->tickLength;
+        const double exactAtFrameStart = g_system->getExactTime();
+        for (;;)
         {
-            do
-            {
-                // truncated milliseconds: remaining * 1000.0f (flt_888B168) with the FPU rounding
-                // mode forced to chop (CW | 0x0C00) around the fistp at 0x8137744.
-                g_system->sleep((int)(remaining * 1000.0f));        //  vcall +0x20
-                double elapsed = g_system->getWallClockTime() - sleepStart;
-                if (elapsed >= 0.0)
-                    remaining = remaining - elapsed - *s_sleepOverheadTime;
-                else
-                    remaining = -1.0f;                              //  flt_888B590
-            }
-            while (remaining > 0.0);
+            const double remaining = nextTick - exactAtFrameStart
+                                   - (g_system->getWallClockTime() - frameStartWallClock);
+            if (remaining <= 0.0)
+                break;
+            g_system->sleep(static_cast<int>(std::ceil(remaining * 1000.0)));
         }
     }
-
-    // Every exit from the limiter lands here (0x8137704 jbe and 0x813778C jmp both target it), so
-    // the arena boundary is crossed exactly once per frame whether or not the frame slept.
-    }   // isDedicated()
     else if (byte5C)                                                // BF2.exe 0x40CA80: the client yields instead
         g_system->sleep(0);
 
