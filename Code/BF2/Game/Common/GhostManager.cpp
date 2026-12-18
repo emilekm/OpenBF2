@@ -39,6 +39,10 @@
 
 #include <cstring>                            // memset - the 4 KB ghost table
 #include <string>                             // debugShowActiveGhosts' two locals
+#include <map>                                // [TEMP] ghost-id diagnostics
+#if !defined(_WIN32)
+#include <execinfo.h>                         // [TEMP] ghost-id diagnostics: backtrace
+#endif
 
 namespace dice {
 namespace hfe {
@@ -240,6 +244,28 @@ void GhostManager::removeOldGhosts(bool force)
     updateActiveGhostVec();                              // rebuild once, at the end
 }
 
+// [TEMP] [CHOSEN, not recovered] [RETIRE-WHEN: ghost-id-exhaustion] Ghost-id diagnostics; see
+// GhostManager::debugGhostIdSummary.
+namespace {
+struct GhostIdTemplateCounts
+{
+    GhostIdTemplateCounts() : total(0), gone(0), statics(0), stale(0) {}
+    int total, gone, statics, stale;
+};
+
+// Prints the caller chain as `bf2(+offset)` frames for addr2line; the fatal exits without one.
+void debugGhostIdBacktrace()
+{
+#if !defined(_WIN32)
+    void* frames[48];
+    const int count = backtrace(frames, 48);
+    std::fprintf(stderr, "[TEMP][GHOSTID] backtrace:\n");
+    std::fflush(stderr);
+    backtrace_symbols_fd(frames, count, 2);
+#endif
+}
+} // namespace
+
 // Takes an id from the lazily populated pool of 1,023 ids. Exhaustion refreshes the
 // active ghost vector and emits a fatal diagnostic; it cannot return an invalid id.
 unsigned short GhostManager::assignGhostId()
@@ -249,6 +275,17 @@ unsigned short GhostManager::assignGhostId()
         m_ghostIdPoolSeeded = true;
         for (unsigned short id = 0; id <= 0x3FE; ++id)   // 0..1022 - one thousand and twenty-three
             m_ghostIdPool.push_back(id);
+    }
+
+    // [TEMP] [CHOSEN, not recovered] [RETIRE-WHEN: ghost-id-exhaustion] Dumps who holds the ids
+    // shortly before and at exhaustion; the fatal below exits without a segvtrace backtrace.
+    if (m_ghostIdPool.size() == 64 || m_ghostIdPool.empty())
+    {
+        char prefix[96];
+        std::snprintf(prefix, sizeof(prefix), "%s gm=%p",
+                      m_ghostIdPool.empty() ? "EXHAUSTED" : "lowWater64", static_cast<void*>(this));
+        debugGhostIdSummary(prefix, true);
+        debugGhostIdBacktrace();
     }
 
     if (m_ghostIdPool.empty())
@@ -1161,6 +1198,87 @@ void GhostManager::debugShowActiveGhosts()
         }
         // the render that consumed `name`/`className` is compiled out - see above.
     }
+}
+
+// [TEMP] [CHOSEN, not recovered] [RETIRE-WHEN: ghost-id-exhaustion] Ghost-id pool diagnostics
+// for the "Out of ghost ids" fatal on map change. A ghost is "stale" when its netId no longer maps
+// to the descriptor it was created for (old map's object, swept only on reset). Remove with the
+// other [TEMP][GHOSTID] lines once the cause is fixed.
+void GhostManager::debugGhostIdSummary(const char* prefix, bool histogram)
+{
+    int occupied = 0, live = 0, gone = 0, otherState = 0, statics = 0, staticGone = 0;
+    int stale = 0, pending = 0;
+    unsigned int minNetId = 0xFFFF, maxNetId = 0;
+    std::map<std::string, GhostIdTemplateCounts> byTemplate;
+    std::map<unsigned int, int> byNetIdRange;           // netId / 256
+
+    for (int id = 0; id < 1024; ++id)
+    {
+        GhostObject* const ghost = m_ghostObjects[id];
+        if (!ghost)
+            continue;
+        ++occupied;
+        const unsigned int netId = ghost->m_networkableId;
+        if (netId < minNetId) minNetId = netId;
+        if (netId > maxNetId) maxNetId = netId;
+        const bool isGone = ghost->m_ghostableState == 3;
+        if (ghost->m_ghostableState == 1) ++live;
+        else if (isGone) ++gone;
+        else ++otherState;
+        if (ghost->m_isStaticGhost) { ++statics; if (isGone) ++staticGone; }
+        if (ghost->m_ghostablePending) ++pending;
+
+        io::NetworkableDescriptor* const current = io::networkManager->getDescriptor(
+            static_cast<unsigned short>(netId));
+        const bool isStale = current != ghost->m_descriptor;
+        if (isStale) ++stale;
+
+        if (!histogram)
+            continue;
+        ++byNetIdRange[netId / 256];
+        std::string name("(stale descriptor)");
+        if (!isStale)
+        {
+            world::IObject* const object = io::networkManager->getObject(static_cast<unsigned short>(netId));
+            name = object ? world::object_detail::LayoutAccess::objectTemplate(object)->getName()
+                          : std::string("(no object)");
+        }
+        GhostIdTemplateCounts& counts = byTemplate[name];
+        ++counts.total;
+        if (isGone) ++counts.gone;
+        if (ghost->m_isStaticGhost) ++counts.statics;
+        if (isStale) ++counts.stale;
+    }
+
+    const int freeIds = m_ghostIdPoolSeeded ? static_cast<int>(m_ghostIdPool.size()) : 1023;
+    std::fprintf(stderr,
+                 "[TEMP][GHOSTID] %s free=%d occupied=%d live=%d gone=%d other=%d static=%d "
+                 "staticGone=%d stale=%d pending=%d netIds=[%u,%u] netMgrDescs=%u netMgrStatics=%u\n",
+                 prefix, freeIds, occupied, live, gone, otherState, statics, staticGone, stale,
+                 pending, occupied ? minNetId : 0u, maxNetId,
+                 static_cast<unsigned int>(io::networkManager->getDescriptorMap().size()),
+                 static_cast<unsigned int>(io::networkManager->getStaticDescriptors().size()));
+
+    if (histogram)
+    {
+        for (std::map<unsigned int, int>::iterator it = byNetIdRange.begin(); it != byNetIdRange.end(); ++it)
+            std::fprintf(stderr, "[TEMP][GHOSTID]   netIds %u..%u: %d\n",
+                         it->first * 256, it->first * 256 + 255, it->second);
+
+        std::vector<std::pair<int, std::string> > order;
+        for (std::map<std::string, GhostIdTemplateCounts>::iterator it = byTemplate.begin();
+             it != byTemplate.end(); ++it)
+            order.push_back(std::make_pair(-it->second.total, it->first));
+        std::sort(order.begin(), order.end());
+        for (std::vector<std::pair<int, std::string> >::size_type i = 0; i < order.size() && i < 40; ++i)
+        {
+            const GhostIdTemplateCounts& counts = byTemplate[order[i].second];
+            std::fprintf(stderr, "[TEMP][GHOSTID]   %5d gone=%d static=%d stale=%d %s\n",
+                         counts.total, counts.gone, counts.statics, counts.stale,
+                         order[i].second.c_str());
+        }
+    }
+    std::fflush(stderr);
 }
 
 // Register a network id and mark its ghost announcement pending. Removing

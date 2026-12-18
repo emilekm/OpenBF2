@@ -612,9 +612,39 @@ bool GameServer::startServer(const std::string& a1, int port, int /* dead - neve
     return true;
 }
 
+// [TEMP] [CHOSEN, not recovered] [RETIRE-WHEN: ghost-id-exhaustion] Ghost-id pool usage per
+// connection around map changes, for the "Out of ghost ids, max:1023" fatal on map change.
+// Remove with the other [TEMP][GHOSTID] lines once the cause is fixed.
+namespace {
+int g_debugStaticGhostHits = 0;
+
+void debugLogGhostIds(std::map<unsigned char, IClientConnection*>& connections, const char* tag,
+                      int onlyConnectionId, bool histogram)
+{
+    std::fprintf(stderr, "[TEMP][GHOSTID] == %s connections=%u netIdCounterTop=%u\n", tag,
+                 static_cast<unsigned int>(connections.size()),
+                 static_cast<unsigned int>(io::networkManager->getHighestUsedNetID()));
+    for (std::map<unsigned char, IClientConnection*>::iterator it = connections.begin();
+         it != connections.end(); ++it)
+    {
+        if (onlyConnectionId >= 0 && it->first != onlyConnectionId)
+            continue;
+        ServerConnection* const conn = asServerConnection(it->second);
+        char prefix[160];
+        std::snprintf(prefix, sizeof(prefix), "%s conn=%d state=%d loadUnload=%d gm=%p", tag,
+                      static_cast<int>(it->first), conn->m_connectionState, conn->m_loadUnload,
+                      static_cast<void*>(conn->m_ghostManager));
+        conn->m_ghostManager->debugGhostIdSummary(prefix, histogram);
+    }
+    std::fflush(stderr);
+}
+} // namespace
+
 // Loads the selected level and initializes its server state.
 bool GameServer::loadPath(const std::string& levelName)
 {
+    debugLogGhostIds(m_connections, ("loadPath.begin " + levelName).c_str(), -1, false);   // [TEMP][GHOSTID]
+    g_debugStaticGhostHits = 0;
     limitCoopPlayers();
 
     // The challenge ordinal is random 0..9, seeded from the wall clock in milliseconds.
@@ -623,6 +653,7 @@ bool GameServer::loadPath(const std::string& levelName)
 
     if (m_loadState)                                        // +0xA0 nonzero = something is loaded
         unload();                                           // virtual, IGame slot +0x28
+    debugLogGhostIds(m_connections, "loadPath.afterUnload", -1, false);   // [TEMP][GHOSTID]
 
     // Event (5, 2) carries the path's c_str (the _S_terminal store at 0x80B1345 is the inlined
     // c_str()); then (2, 3). Both through EventManager +0x14.
@@ -725,6 +756,9 @@ bool GameServer::loadPath(const std::string& levelName)
 
     m_levelFingerprint = LoadLevelFingerprint() ? 1 : 0;    // the al byte -> +0x151
     m_loadState = 2;                                        // loaded
+    std::fprintf(stderr, "[TEMP][GHOSTID] loadPath: %d static ghost adds reached a connection in state>2\n",
+                 g_debugStaticGhostHits);
+    debugLogGhostIds(m_connections, "loadPath.end", -1, false);   // [TEMP][GHOSTID]
     return loaded;                                          // true
 }
 
@@ -1600,7 +1634,9 @@ void GameServer::updatePlayersVoipStatusOnAllClients(int playerId, bool status)
 void GameServer::clientSendDatabase(int connectionId)
 {
     ServerConnection* const conn = asServerConnection(getClient(connectionId));
+    debugLogGhostIds(m_connections, "sendDatabase.before", connectionId, false);   // [TEMP][GHOSTID]
     conn->clientSendDatabase();                          // the object/networkable DB push
+    debugLogGhostIds(m_connections, "sendDatabase.after", connectionId, false);    // [TEMP][GHOSTID]
     static_cast<ISquadManager*>(squadManager)->sendSquadManagerState(connectionId);
     conn->m_connectionState = 3;                         // database-sent
     conn->m_bReset          = true;                      // +0x10, re-armed on every DB push
@@ -1762,6 +1798,8 @@ void GameServer::recordDemo(DemoRecorder* recorder)
     m_demoRecorder = recorder;
 
     const int demoConnectionId = 129;
+    std::fprintf(stderr, "[TEMP][GHOSTID] recordDemo: connection 129 %s before onNewConnection\n",
+                 getClient(demoConnectionId) ? "STILL PRESENT" : "absent");
     onNewConnection(demoConnectionId);
     ServerConnection* connection =
         reinterpret_cast<ServerConnection*>(getClient(demoConnectionId));
@@ -1784,6 +1822,7 @@ void GameServer::recordDemo(DemoRecorder* recorder)
 void GameServer::stopRecording()
 {
     io::mainConsole->output(std::string("stopping recording"));
+    debugLogGhostIds(m_connections, "stopRecording", 129, false);   // [TEMP][GHOSTID]
     m_disconnectTypes[129] = DisconnectType(129, 13, std::string());
     m_demoRecorder = 0;
 }
@@ -2014,7 +2053,14 @@ void GameServer::addStaticGhost(io::NetworkableDescriptor* descriptor)
          it != m_connections.end(); ++it)
     {
         if (clientConnectionState(it->second) > 2)
+        {
+            // [TEMP][GHOSTID] which connection takes static ghosts while a level loads.
+            if (m_loadState != 2 && g_debugStaticGhostHits++ < 20)
+                std::fprintf(stderr, "[TEMP][GHOSTID] addStaticGhost during load: conn=%d state=%d netId=%u\n",
+                             static_cast<int>(it->first), clientConnectionState(it->second),
+                             descriptor->properties[0].networkables[0]->m_networkableId);
             ghostManagerGhostObject(it->second, descriptor, -1.0f, 0);
+        }
     }
 }
 
@@ -2228,9 +2274,11 @@ void GameServer::_sendGameEventToAll(GameEvent* event, bool connectedOnly, bool 
 // Clears reset latches and resets each connection's ghosts after network IDs regress.
 void GameServer::resetConnections()
 {
+    debugLogGhostIds(m_connections, "resetConnections.before", -1, false);   // [TEMP][GHOSTID]
     for (std::map<unsigned char, IClientConnection*>::iterator it = m_connections.begin();
          it != m_connections.end(); ++it)
         serverConnectionReset(it->second);
+    debugLogGhostIds(m_connections, "resetConnections.after", -1, false);    // [TEMP][GHOSTID]
 }
 
 void GameServer::_sendGameEvent(unsigned int connectionId, GameEvent* event, bool connectedOnly, bool playingOnly)

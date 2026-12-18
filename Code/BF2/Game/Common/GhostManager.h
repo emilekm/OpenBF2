@@ -138,6 +138,9 @@ public:
     bool updatePlayerControlObject(world::IPlayer* player, int frameCount);
     void setCompressionVector(const Vec3& reference);
     void debugShowActiveGhosts();
+    // [TEMP] [CHOSEN, not recovered] [RETIRE-WHEN: ghost-id-exhaustion] Writes one stderr line
+    // with id-pool usage under `prefix`; `histogram` adds per-template and per-netId-range counts.
+    void debugGhostIdSummary(const char* prefix, bool histogram);
     // Returns a 16-bit ghost ID.
     unsigned short assignGhostId();
     // Returns borrowed mutable priority-vector storage.
